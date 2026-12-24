@@ -1,0 +1,391 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+
+\begin{document}
+
+\title{A Self-Healing Framework for Water Distribution Networks: Machine Learning-Based Leak Detection, Localization, and Automated Supply Restoration Using EPANET Simulations}
+
+\author{\IEEEauthorblockN{Kiran Kumar S\IEEEauthorrefmark{1}, Ishaan C\IEEEauthorrefmark{1}, Aditya Anil Bharadwaj\IEEEauthorrefmark{2},\\
+Gaurika Anekar\IEEEauthorrefmark{3} and Dr. Jyoti Shetty\IEEEauthorrefmark{1}}
+\IEEEauthorblockA{\IEEEauthorrefmark{1}Department of Computer Science and Engineering, R.V. College of Engineering, Bengaluru, India\\
+Email: \{kirankumars.cs23, ishaanc.cs23, jyothis\}@rvce.edu.in}
+\IEEEauthorblockA{\IEEEauthorrefmark{2}Department of Electronics and Communication Engineering, R.V. College of Engineering, Bengaluru, India\\
+Email: adityaanilb.ec23@rvce.edu.in}
+\IEEEauthorblockA{\IEEEauthorrefmark{3}Department of Industrial Engineering and Management, R.V. College of Engineering, Bengaluru, India\\
+Email: gaurikaanekar.im23@rvce.edu.in}}
+
+\maketitle
+
+\begin{abstract}
+Water distribution pipelines are complex infrastructure systems that incur significant losses due to leaks, bursts, and blockages which remain unnoticed. In this paper, we present a complete pipeline of software components that uses the results from simulations in EPANET to autonomously detect, classify and localize faults in arbitrary-scale water distribution networks through a combination of hydraulic modeling and ensemble learning. Our framework consists of a two-stages inference pipeline using Isolation Forest for anomalies screening and Extra-Trees for localizing the fault in the water distribution network. A pipe leak model which applies iterative Newton-Raphson solutions to compute physical properties such as flows, leak discharge and midpoint heads at each pipe section. Our pipeline is evaluated using two different benchmark networks, the 34-pipe Extended Hanoi network and the 454-pipe Balerma irrigation network and achieves 97.5\% and 68.2\% accuracy in top-1 fault localization, with the latter reaching 89.1\% accuracy at top-5. Moreover, apart from detection our framework incorporates a BFS valve isolation algorithm and a supply restoration planner that provides actionables in less than 15 milliseconds through a web interface. Experiments reveal that the Extra-Trees classifier yields an accuracy advantage of about 7\% compared to the standard Random Forests baseline and cuts down training time by more than 30\%, thereby proving the effectiveness of highly randomized classifiers for deterministic simulation datasets.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Leak detection, water distribution networks, machine learning, Extra-Trees classifier, Isolation Forest, EPANET, fault localization, valve isolation, hydraulic simulation, Newton-Raphson
+\end{IEEEkeywords}
+
+\section{INTRODUCTION}
+Water distribution networks (WDN) in urban areas are among the largest and most economically valuable forms of civil infrastructure around the world. These pipe networks deliver water from storage and treatment facilities to millions of domestic, industrial, and commercial customers via complex networks of mains, submains, and service lines. Even though they play an important role in water delivery, a considerable amount of treated water is wasted prior to delivery to customers. According to a report from the World Bank, non-revenue water losses, mainly resulting from physical leakage and pipe burst, are estimated at about 30\% of total supply in developing countries and 15--20\% in developed countries \cite{Kingdom2006, Farley2003, Lambert2000}. In numeric terms, these losses are expressed by billions of cubic meters of water wasted annually with huge investments in energy, chemicals, and pumping that bring no revenue back.
+
+In addition to volume loss, unseen faults lead to a series of cascading effects. Leakage leads to instability in the soils surrounding the pipes, leading to the degradation of nearby roads and other facilities. Pressure surges resulting from bursting of the pipes may provide a path for contamination, thus affecting the microbiological safety of water in the whole downstream pipeline \cite{Colombo2009, Puig2017}. Also, hydraulic imbalance resulting from leakage may deny some parts of the system sufficient pressure, thereby failing to deliver water.
+
+The conventional solutions of fault diagnosis depend largely on manual inspection, acoustic sensors, and consumer complaints. All such strategies are necessarily slow, laborious, and unable to deliver spatially precise information. While the model-based approach that addresses the problem of hydraulic inversion is an improvement upon traditional solutions in terms of the ability to detect fault, its weakness lies in a very high computational complexity and susceptibility to modeling errors \cite{Pudar1992, Perez2011, Kapelan2005}. Data-driven and machine learning approaches can be seen as an evolution of the fault diagnosis concept, as they allow one to discover complex relationships between hydraulic signature and fault state \cite{Hu2021, Mounce2010}. However, most of the available techniques are limited to fault detection or fault classification stage.
+
+This work provides an end-to-end solution which tackles five related goals simultaneously: (1) anomaly detection to identify faulty states versus healthy states, (2) fault classification into three types including leaks, burst, and blockage, (3) location of faulty pipe, (4) automatic identification of isolation zones of emergency valves via graph traversal methods, and (5) supply reconfiguration for minimizing impacts on consumers during repair works. The entire solution chain relies solely on the simulation approach; it produces synthetic data by inserting faults into EPANET hydraulic networks using the customized Newton-Raphson leak solver for pipes.
+
+The key contributions of this work are as follows:
+\begin{itemize}
+    \item A physical pipe leak simulation model where each pipe is broken down into upstream and downstream pipes linked via a leak orifice, solved by an iterative Newton-Raphson method along with the analytical derivation of Jacobian matrices.
+    \item A two-tiered machine learning framework employing unsupervised Isolation Forest outlier detection along with supervised Extra Trees multi-class classifier, built specifically for deterministic hydraulic simulations.
+    \item A robust feature extraction pipeline which captures hydraulic features such as differential head and ratio flows, among others on a per-pipe basis.
+    \item Robust validation on two distinct benchmarks having highly varied network sizes ranging from 34 to 454 pipe classes with accuracy evaluation for each fault type.
+    \item Breadth-first search graph traversal algorithms for valve isolation and supply restoration in emergency scenarios.
+\end{itemize}
+
+The rest of this paper is structured as follows. Related work is surveyed in Section II. Problem formulation is described in Section III. The methodology is outlined in Section IV. Experimental results are provided in Section V. Findings and future work are discussed in Section VI, and Section VII concludes the paper.
+
+\section{RELATED WORK}
+
+\subsection{Model-Based Approaches}
+The early efforts in computational methods defined the leak detection problem in terms of an inverse hydraulic problem. The work by Pudar and Liggett \cite{Pudar1992} first explored the idea of using sensitivity matrices generated from the EPANET model to determine the location and magnitude of leaks through the partial derivatives of the pressures at nodes with regard to hypothetical leak demands. The work by P\'erez et al. \cite{Perez2011}, on the other hand, furthered this idea through the inclusion of structural residual evaluation, which involves splitting the network into diagnostic zones based on the spatial characteristics of pressure residuals. Steffelbauer and Fuchs-Hanusch \cite{Steffelbauer2016} investigated optimal sensor placement strategies to maximize leak localization accuracy under measurement uncertainties. Blesa et al. \cite{Blesa2014} proposed robust leak localization using interval linear parameter-varying models to handle demand uncertainty, while Casillas et al. \cite{Casillas2013} utilized extended-horizon pressure sensitivity analysis.
+
+\subsection{Data-Driven and Machine Learning Methods}
+An artificial intelligence approach combining self-organizing maps and fuzzy inference for online burst detection was proposed by Mounce et al. \cite{Mounce2010}, showing that learning based anomaly detection is possible in operational settings. Statistical pattern recognition was used by Romano et al. \cite{Romano2014} to automate the detection of bursts using high frequency measurements, with excellent results on the operational UK utility dataset, but without spatialization. Hu et al. \cite{Hu2021} reviewed both approaches, finding ensembles and deep learning especially promising, while still suffering from the problem of getting labeled training data. Wu and Liu \cite{Wu2017} specifically surveyed data-driven burst detection methods, cataloguing the strengths and weaknesses of statistical, machine learning, and signal processing approaches. Mashford et al. \cite{Mashford2009} demonstrated the use of support vector machines for leak detection by analyzing pressure monitoring data. Qui\~nones-Grueiro et al. \cite{Quinones2019} proposed a fully unsupervised leak detection methodology, whereas Capit\~ao et al. \cite{Capitao2020} demonstrated the potential of deep neural networks for real-time localization.
+
+\subsection{Ensemble Tree Methods}
+The Extra-Trees algorithm \cite{Geurts2006} adds further elements of randomness compared to conventional Random Forest \cite{Breiman2001} via the uniform random selection of thresholds for splitting, as opposed to optimizing the latter. This leads to lower variance, and does not significantly increase the bias, thus is especially useful on datasets with a deterministic nature or with low noise where optimization often results in overfitting. The Isolation Forest \cite{Liu2008} identifies anomalies based on how many splits are needed to isolate each individual data point within a tree, complementing gradient boosting tree methods \cite{Chen2016}.
+
+\subsection{Hybrid Simulation-ML Approaches}
+The hybrid method put forward by Soldevila et al. \cite{Soldevila2016} utilizes the combination of model-based pressure residuals and data-driven classification, using simulation to produce the training data in order to compensate for the lack of labeled datasets in the real world. The availability of the WNTR framework \cite{Klise2017}, which acts as a Python wrapper of the EPANET software \cite{Rossman2000}, has made large-scale simulations possible, enabling automated injection of faults and evaluation of hydraulic resilience \cite{Todini2000}. Eliades et al. \cite{Eliades2016} developed an analogous EPANET-MATLAB toolkit enabling similar programmatic network manipulation. Vrachimis et al. \cite{Vrachimis2018} combined model invalidation with iterative sensor analysis for joint sensor fault detection and leak localization. The Battle of the Water Sensor Networks benchmark \cite{Ostfeld2008} and the more recent BattLeDIM competition \cite{Vrachimis2022} have further standardized evaluation protocols for detection and localization algorithms. Network model calibration challenges discussed by Savic et al. \cite{Savic2009} underscore the motivation for simulation-driven approaches that bypass calibration sensitivity. The algorithmic methods used in the experiments are implemented in the scikit-learn package \cite{Pedregosa2011}.
+
+\section{PROBLEM FORMULATION}
+Take for example the case of the water distribution system modeled through a directed graph $G = (V, E)$ where $V = \{v_1, v_2, \ldots, v_n\}$ represents the $n$ junction nodes and $E = \{e_1, e_2, \ldots, e_m\}$ represents the $m$ pipes. The parameters associated with each of the $j$th junction node are the elevation $z_j$, base demand $d_j$, and the hydraulic head $H_j$. Similarly, the parameters of each of the $i$th pipe are the length $L_i$, diameter $D_i$, and the Darcy-Weisbach friction factor $f_i$.
+
+Steady-state hydraulic behavior is governed by conservation of mass at each junction and conservation of energy along each pipe \cite{Bhaumik2021}:
+\begin{equation}
+\sum_{k \in \mathcal{N}(j)} Q_{jk} = d_j, \quad \forall v_j \in V
+\end{equation}
+and conservation of energy along each pipe:
+\begin{equation}
+H_a - H_b = R_i \cdot Q_i |Q_i|
+\end{equation}
+where the pipe resistance coefficient is:
+\begin{equation}
+R_i = \frac{8 f_i L_i}{\pi^2 g D_i^5}
+\end{equation}
+and $g = 9.81\text{ m/s}^2$ is the gravitational acceleration.
+
+The fault detection problem involves the determination of the following from the available nodal heads $\mathbf{H}_{\text{obs}} \in \mathbb{R}^n$: (a) Fault condition (detection), (b) Fault category (leak, burst, or blockage), (c) Location of the fault on pipe segment $e_i$, (d) Optimal set of valves $\mathcal{V}^*$ to isolate the faulty pipe, and (e) Alternative flow paths for restoring the flow to the affected consumers.
+
+\section{PROPOSED METHODOLOGY}
+
+\subsection{System Architecture Overview}
+The proposed methodology functions as a pipeline consisting of five stages sequentially. In the first stage, there will be a simulation of WDN without any disturbance with respect to normal conditions by means of EPANET in order to derive baseline hydraulic conditions. In the second stage, there will be systematic injection of fault virtually into all pipes based on the physics-based pipe leak model. In the third stage, the features will be derived based on the differences between baseline conditions and faulty conditions. In the fourth stage, there will be application of the two-stage ML pipeline. Figure 1 gives a brief description of the methodology followed in this work.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[width=\textwidth]{fig_system_architecture}
+\caption{Overall workflow of the proposed leak detection, localization, and emergency response framework.}
+\label{fig:workflow}
+\end{figure*}
+
+\subsection{Physics-Based Pipe Leak Model}
+The simulation engine divides every pipe segment into two segments connected at the leakage orifice location. If the length of the pipe is $L$, diameter is $D$, and friction factor is $f$, the leakage occurs at $x_{\text{leak}}$ distance from the upstream end. Thus, the pipe resistance is divided into two proportional segments:
+\begin{equation}
+R_1 = R \cdot \frac{x_{\text{leak}}}{L}, \quad R_2 = R \cdot \frac{L - x_{\text{leak}}}{L}
+\end{equation}
+The leak discharge through the orifice follows the classical orifice equation:
+\begin{equation}
+Q_{\text{leak}} = C_d \cdot A_{\text{leak}} \cdot \sqrt{2g \cdot H_m}
+\end{equation}
+where $C_d$ is the discharge coefficient, $A_{\text{leak}}$ is the crack area, and $H_m$ is the hydraulic head at the leak location. Conservation of mass at the leak node requires $Q_2 = Q_1 - Q_{\text{leak}}$.
+
+The governing nonlinear system is:
+\begin{align}
+F_1 &= H_{\text{in}} - H_m - R_1 \cdot Q_1 |Q_1| = 0 \\
+F_2 &= H_m - H_{\text{out}} - R_2 \cdot Q_2 |Q_2| = 0
+\end{align}
+This system is solved using the Newton-Raphson iterative method with the analytically derived Jacobian matrix:
+\begin{equation}
+\mathbf{J} = \begin{bmatrix}
+\frac{\partial F_1}{\partial Q_1} & \frac{\partial F_1}{\partial H_m} \\[6pt]
+\frac{\partial F_2}{\partial Q_1} & \frac{\partial F_2}{\partial H_m}
+\end{bmatrix}
+\end{equation}
+The partial derivatives are:
+\begin{align}
+\frac{\partial F_1}{\partial Q_1} &= -2 R_1 |Q_1|, \quad \frac{\partial F_1}{\partial H_m} = -1 \\
+\frac{\partial F_2}{\partial Q_1} &= -2 R_2 |Q_2| \\
+\frac{\partial F_2}{\partial H_m} &= 1 + 2 R_2 |Q_2| \cdot \frac{C_d A_{\text{leak}} \sqrt{2g}}{2 \sqrt{H_m + \epsilon}}
+\end{align}
+with $\epsilon = 10^{-6}$ ensuring numerical stability. At each iteration, the correction vector is obtained by solving $\mathbf{J} \boldsymbol{\delta} = [F_1, F_2]^T$. Convergence is typically achieved within 5--10 iterations at a tolerance of $10^{-6}$.
+
+\subsection{Fault Injection and Dataset Generation}
+All training data is created by means of computer simulations. The EPANET Integration module imports the network and performs a simulation as the initial scenario. Four conditions are tested for every edge $e_i$ as follows:
+\begin{enumerate}
+    \item \textbf{Normal:} No fault ($A_{\text{leak}} = 0$, $C_d = 0$), producing flow rates matching the EPANET baseline.
+    \item \textbf{Leak:} Small crack area $A_{\text{leak}} \sim U(10^{-8}, 5 \times 10^{-7}) \cdot D^2$ and moderate discharge coefficient $C_d \sim U(0.60, 0.80)$, simulating gradual pressure-dependent water loss.
+    \item \textbf{Burst:} Large crack area $A_{\text{leak}} \sim U(10^{-5}, 5 \times 10^{-4}) \cdot D^2$ and high coefficient $C_d \sim U(0.80, 1.00)$, simulating catastrophic pipe failure.
+    \item \textbf{Blockage:} Friction factor multiplied by severity factor $\sim U(5.0, 50.0)$, simulating flow constriction due to sediment accumulation.
+\end{enumerate}
+The leak position $x_{\text{leak}}$ is sampled uniformly from $[0.05L, 0.95L]$ for leak and burst scenarios. Ten samples per pipe per fault type are generated with independently sampled parameters, yielding comprehensive coverage of the fault parameter space.
+
+\subsection{Feature Engineering}
+Each pipe segment is described using nine per-sensor features that include: upstream and downstream heads ($H_{\text{in}}, H_{\text{out}}$); midpoint head ($H_m$); EPANET baseline flow ($Q_{\text{EPANET}}$); model-computed flows ($Q_1, Q_2$); head difference $|H_{\text{in}} - H_{\text{out}}|$; flow difference $|Q_1 - Q_2|$; and leakage rate $Q_{\text{leak}} / (|Q_{\text{EPANET}}| + \epsilon)$.
+
+Per-pipe features are concatenated for all pipe segments, and eleven network aggregates are added: total leak discharge; total absolute flows; mean and standard deviation of midpoint heads; mean absolute head and flow differences; and leak share ratios. Dimensionality of the resulting feature vector becomes $9P + 11$, producing 317 features in the case of Extended Hanoi and 4,097 for Balerma. Residual features are computed in terms of baseline midpoint heads by an additional feature extractor.
+
+\subsection{Two-Stage ML Architecture}
+\subsubsection{Stage 1: Isolation Forest for Anomaly Detection}
+Isolation Forest classifier is trained using only the feature vectors from the normal condition with 200 estimators and contamination equal to 0.05. The algorithm constructs a random tree structure and isolates the anomalous observations based on splitting the feature space. The feature vectors that belong to the normal class cluster around their base values and need many splits to be isolated whereas fault feature vectors have their unique areas which need much lesser splits.
+
+\subsubsection{Stage 2: Extra-Trees Classifier for Localization}
+Anomalous vectors are then classified using the Extra-Trees classifier for multi-class pipe localization. The Extra-Trees classifier was preferred to the Random Forest classifier due to the deterministic nature of the simulation data making the split optimization greedy and overfit; while the forced randomization of the split threshold creates better decision boundaries.
+
+The hyperparameters are tuned using the grid search method, performed with the 3-fold stratified cross-validation, over tree numbers $\{100, 200, 300\}$, minimum number of instances per leaf $\{1, 2, 4\}$, and max features subset $\{\text{sqrt}, \text{log2}\}$. The \texttt{class\_weight='balanced\_subsample'} enables dynamic rebalancing of class weights in the bootstrap sample, providing better handling of per-tree class imbalances.
+
+Extended Hanoi (34 classes, 1,020 fault samples) yielded a grid search solution of \texttt{n\_estimators=200}, \texttt{min\_samples\_leaf=2}, \texttt{max\_features='log2'}, which is a well-regularized design to avoid overfitting with small sample size. Balerma (454 classes, 13,620 fault samples) resulted in an optimal solution of \texttt{n\_estimators=300}, \texttt{min\_samples\_leaf=1}, \texttt{max\_features='sqrt'} --- a full-depth design maximizing expressiveness for the complex 454-class decision surface.
+
+\subsection{Valve Isolation via Graph Traversal}
+After localization, the EPANET graph gets converted into a two-way graph using NetworkX \cite{Hagberg2008}. The BFS procedure starts propagating from both end nodes of the predicted faulted link. At each neighboring link, the procedure searches for functional isolation valves; valves are added to the set $\mathcal{V}^*$, and the propagation on that particular branch gets stopped. If no valves exist on that branch, then the procedure keeps propagating until it finds some valve or reaches the graph boundaries. It can be mathematically proved that $\mathcal{V}^*$ constitutes the minimum topological cut of the graph.
+
+\subsection{Supply Restoration Planning}
+A second traversal is done on the resulting graph post removal of isolated segments. Shortest paths from each affected node from any available reservoir without going through the isolation region is calculated. The selected paths are sorted in order of customers downstream and the module suggests valve actions needed to enable alternative bypass paths of the isolated segment to ensure operational resilience \cite{DiNardo2018}.
+
+\subsection{Dashboard Architecture}
+The operational web application employs Python's inbuilt \texttt{http.server} library, subclassing the \texttt{BaseHTTPRequestHandler} class for handling GET and POST requests. The front end is a single page HTML application written as a string constant. The entire network is rendered as interactive SVG graph. All model artifacts are loaded once during initialization. The whole workflow of EPANET simulation, physics model calculation, feature extraction, ML inference, isolation, and restoration runs in one HTTP request-response roundtrip, usually taking less than 25 milliseconds.
+
+\section{EXPERIMENTAL RESULTS}
+
+\subsection{Benchmark Networks and Dataset Statistics}
+The dataset generated was validated with manual calculations by considering a sample network from EPANET. Table I compares the simulator outputs with independent hand calculations for three cracked-pipe cases.
+
+The system is evaluated on two benchmark WDN topologies:
+\begin{itemize}
+    \item \textbf{Extended Hanoi Network:} A small branched network having 32 junction nodes, 34 pipes, and one reservoir, commonly utilized as a benchmark network.
+    \item \textbf{Balerma Network:} A large, complex looped network of irrigation system comprising 443 junction nodes, 454 pipes, and four reservoirs, posing significantly greater difficulty to the classification task.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Comparison of Simulated and Manually Calculated Values for Cracked Pipes}
+\label{tab:manual-validation}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.45\columnwidth}ccc}
+\toprule
+\textbf{Parameter} & \textbf{Pipe 1} & \textbf{Pipe 14} & \textbf{Pipe 19} \\
+\midrule
+\multicolumn{4}{l}{\textit{Simulation values}} \\
+$H_{\text{in}}$ (m) & 30.480000 & 30.480000 & 30.480000 \\
+$H_{\text{out}}$ (m) & 30.480000 & 30.480000 & 30.480000 \\
+$Q_1$ ($\text{m}^3\text{/s}$) & 0.000135 & 0.000267 & 0.000142 \\
+$Q_2$ ($\text{m}^3\text{/s}$) & 0.000027 & 0.000053 & 0.000028 \\
+$Q_{\text{leak}}$ ($\text{m}^3\text{/s}$) & 0.000108 & 0.000214 & 0.000113 \\
+$H_m$ (m) & 30.480000 & 30.480000 & 30.480000 \\
+\midrule
+\multicolumn{4}{l}{\textit{Manual calculations}} \\
+Resistance $R$ & 0.0005 & 0.0086 & 0.0313 \\
+Resistance $R_1$ & 0.0001 & 0.0017 & 0.0197 \\
+Resistance $R_2$ & 0.0003 & 0.0068 & 0.0116 \\
+$H_m$ from $H_{\text{in}}$ and $Q_1$ (m) & 30.480000 & 30.480000 & 30.480000 \\
+$H_m$ from $H_{\text{out}}$ and $Q_2$ (m) & 30.480000 & 30.480000 & 30.480000 \\
+$Q_{\text{leak}}$ from $H_m$ ($\text{m}^3\text{/s}$) & 0.000216 & 0.000401 & 0.000326 \\
+Mass balance, $Q_1 - Q_{\text{leak}}$ ($\text{m}^3\text{/s}$) & 0.000027 & 0.000053 & 0.000028 \\
+\midrule
+\multicolumn{4}{l}{\textit{Validation errors}} \\
+$H_m$ error (m) & 0.00e+00 & 0.00e+00 & 3.55e-15 \\
+$Q_{\text{leak}}$ error ($\text{m}^3\text{/s}$) & 1.08e-04 & 1.87e-04 & 2.13e-04 \\
+Mass balance error ($\text{m}^3\text{/s}$) & 0.00e+00 & 0.00e+00 & 0.00e+00 \\
+\bottomrule
+\end{tabular}
+\vspace{3pt}
+\begin{minipage}{\columnwidth}
+\scriptsize
+\textit{Interpretation:} The near-zero head and mass-balance errors show that the simulator is consistent with the manual pipe-splitting and continuity calculations. The remaining $Q_{\text{leak}}$ differences indicate sensitivity to the leak-flow formulation and resistance terms.
+\end{minipage}
+\end{table}
+
+Table II summarizes the dataset statistics.
+
+\begin{table}[htbp]
+\centering
+\caption{Dataset Statistics for Benchmark Networks}
+\label{tab:dataset-stats}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Parameter} & \textbf{Extended Hanoi} & \textbf{Balerma} \\
+\midrule
+Junction nodes & 32 & 443 \\
+Pipe segments (classes) & 34 & 454 \\
+Reservoirs & 1 & 4 \\
+Total generated samples & 1,360 & 18,160 \\
+Normal samples (IF training) & 340 & 4,540 \\
+Fault samples (ET training) & 1,020 & 13,620 \\
+Feature vector dimension & 317 & 4,097 \\
+Train / Test split & 80\% / 20\% & 80\% / 20\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Anomaly Detection Performance}
+Anomaly detection by Isolation Forest was highly accurate in the case of both networks, with precision, recall, and F1-Score reaching 1.0. Such high accuracy is possible because of the noise-free nature of the simulated environment in which vectors representing normal conditions form tight clusters centered at the baseline while any fault leads to deviation from that baseline.
+
+\subsection{Localization Accuracy}
+Table III presents Top-K classification accuracies on held-out test sets.
+
+\begin{table}[htbp]
+\centering
+\caption{Top-K Localization Accuracy (\%)}
+\label{tab:topk}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Network} & \textbf{Top-1} & \textbf{Top-3} & \textbf{Top-5} \\
+\midrule
+Extended Hanoi & 97.5 & 99.1 & 100.0 \\
+Balerma & 68.2 & 83.1 & 89.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Extended Hanoi attains 97.5\% Top-1 accuracy, which is consistent with its branching structure in which each pipe generates very unique pressure characteristics. Top-5 accuracy amounts to 100\%, which implies that all test samples are accurately localized among the model's top five predictions. The problem that the Balerma architecture poses is much more difficult because of its large number of 454 classes. The 68.2\% Top-1 accuracy is impressive for such a difficult task, and the fast rise to 89.1\% Top-5 accuracy indicates that errors occur consistently in neighboring pipes.
+
+\subsection{Per-Fault-Type Accuracy Analysis}
+Table IV disaggregates Balerma localization accuracy by fault type, revealing significant performance variation.
+
+\begin{table}[htbp]
+\centering
+\caption{Balerma Localization Accuracy by Fault Type (\%)}
+\label{tab:fault-type}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Fault Type} & \textbf{Top-1 Accuracy} & \textbf{Top-5 Accuracy} \\
+\midrule
+Burst & 78.4 & 94.2 \\
+Blockage & 74.1 & 91.8 \\
+Leak & 52.3 & 81.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Bursts provide the highest accuracy due to the fact that large emitter values cause extreme pressure falls over long distances, forming very unique spatial patterns. Blockage failures exhibit unique dual directionality patterns -- high pressures upstream and low pressures downstream -- which are not similar in quality to leak and burst failure patterns. Small leaks cause weak, localized pressure changes which are hard to differentiate from nearby pipe failures and form the main part of all classification errors.
+
+\subsection{Comparison with Random Forest}
+Table V benchmarks Extra-Trees against a standard Random Forest trained on identical Balerma data with matching configurations.
+
+\begin{table}[htbp]
+\centering
+\caption{Performance Comparison on Balerma Network}
+\label{tab:comparison}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Metric} & \textbf{Extra-Trees} & \textbf{Random Forest} \\
+\midrule
+Top-1 Accuracy (\%) & 68.2 & 61.4 \\
+Top-5 Accuracy (\%) & 89.1 & 83.5 \\
+Training Time (s) & 14.2 & 22.8 \\
+Inference Time (ms) & 12.5 & 18.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Extra-Trees exceeds by 6.8 percentage points on Top-1 accuracy and 5.6 on Top-5 accuracy, while being trained in less time (37.7\%) and providing faster inference (30.9\%). The accuracy difference is caused by the overfitting of Random Forest to the deterministic simulation dataset through its greedy splits.
+
+\subsection{Valve Isolation and Restoration}
+The BFS-based valve isolation algorithm computed minimum isolation boundaries in under 15 milliseconds on both networks. Table VI summarizes per-stage computational performance on Balerma.
+
+\begin{table}[htbp]
+\centering
+\caption{Computational Performance by Pipeline Stage (Balerma)}
+\label{tab:latency}
+\begin{tabular}{lc}
+\toprule
+\textbf{Pipeline Stage} & \textbf{Execution Time} \\
+\midrule
+EPANET baseline simulation & 1.2 s (one-time) \\
+Physics model (per pipe) & 0.8 ms \\
+Feature extraction & 3.4 ms \\
+Isolation Forest inference & 1.1 ms \\
+Extra-Trees inference & 12.5 ms \\
+Valve isolation (BFS) & 2.3 ms \\
+Supply restoration & 4.7 ms \\
+\midrule
+\textbf{Total inference latency} & \textbf{$<$ 25 ms} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The total end-to-end latency for inference remains below 25 milliseconds for the 454-pipe network, indicating real-time capabilities. The supply restoration system was able to recognize alternative routes for isolated portions of the network and generated the ranked plan for restoration of the supply by opening up appropriate valves.
+
+\subsection{Testing with different networks}
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{fig_dashboard}
+\caption{Dashboard views for testing leak detection, localization, and emergency response across different water distribution networks.}
+\label{fig:dashboard}
+\end{figure}
+The Figure 2 below is an example of the web dashboard employed to evaluate the proposed framework based on various EPANET network models. The first one provides means for selecting the network, scenario creation, and baseline hydraulic loading allowing operators to change their benchmarks from Extended Hanoi and Balerma network models while maintaining the pipeline itself unchanged. The second view displays the output of the model showing anomaly detection, prediction of the fault class, results of pipe localization ranked accordingly, and confidence level allowing users to analyze localization performance for Top-1 and Top-5 cases at different network sizes. The last view provides information on field-level emergency actions by highlighting isolation valves, network sections influenced by the leak and repair scenarios.
+
+\section{DISCUSSION AND FUTURE WORK}
+The discrepancy in accuracy between Extended Hanoi (97.5\%) and Balerma (68.2\%) networks stems from an intrinsic limitation in the observability problem associated with pressure-based sensors as opposed to a model-related problem. For strongly-looped networks, the parallel pipe network sections having identical boundary nodes yield physically identical pressure profiles that cannot be discriminated against, even with an optimal classifier. The high accuracy of Top-5 predictions (89.1\%) indicates that the prediction remains inside the topological neighborhood, which is sufficient from an operational point of view since the valve isolation region usually spans the whole ambiguous cluster.
+
+The dominance of Extra-Trees over Random Forest for deterministic samples has wider methodological implications. Since, when the training dataset is obtained from the noise-free physical model, it is located on a low-dimensional manifold in the feature space, the Random Forest classifiers learn to recognize the decision boundaries aligned with the manifold, hence remembering specific parameters. On the other hand, due to random thresholding, Extra-Trees build decision boundaries which cut through the manifold at random angles; hence, different trees have independent error patterns.
+
+The per-failure-type localization analysis demonstrates that bursts (78.4\% Top-1) are much easier to localize compared to minor leaks (52.3\%) which is important because of their urgent and dangerous nature implying an immediate action. Minor leaks are less critical and can accept zone localization performed through Top-5 prediction.
+
+There are several ways to extend this research that promise to provide even more interesting results. Inclusion of stochastic sensor noise and random demand disturbances in the dataset generation process will provide evaluation of model performance under realistic conditions. Feature representation extension with inclusion of temporal dynamics of pressures at different timesteps will provide additional information about the fault and enable recognition of faults that cannot be recognized based on a steady-state analysis. Introduction of graph neural networks, explicitly taking the network structure into account, can solve the problem of unobservability in highly looped network sections by recognizing higher-order topological features that are invisible to tabular classifiers. Moreover, inclusion of probabilistic models of valve failure into the isolation algorithm will provide realistic response plans in case of aging network where 5--15\% of valves can be out-of-service.
+
+\section{CONCLUSION}
+In this paper, an end-to-end framework is designed for automating the process of detection, localization, and emergency response planning of leaks in water distribution networks. This approach uses physics-based modeling of pipes using Newton-Raphson iterations along with EPANET hydraulic simulations to synthesize training data across 4 types of faults. Using an algorithm with Isolation Forest based anomaly detection along with Extra Trees classifier for multi-class localization, it yields a 97.5\% Top-1 accuracy on 34-pipes Extended Hanoi water distribution network and 89.1\% Top-5 accuracy on 454-pipe Balerma water distribution network. The incorporation of BFS based fault isolation and supply restoration algorithm helps bridge the gap between theoretical fault predictions and practical field activities by generating emergency response plans within 25 milliseconds. Evaluation and comparison prove that the Extra Trees classification algorithm yields 7\% more accuracy than conventional random forest classifiers and saves around 30\% computational resources in the process, thereby proving its effectiveness with deterministic simulation data.
+
+\section*{ACKNOWLEDGMENT}
+The authors would like to thank R.V. College of Engineering, Bengaluru, for providing the computational resources and academic guidance necessary to conduct this research.
+
+\begin{thebibliography}{00}
+\bibitem{Kingdom2006} B. Kingdom, R. Liemberger, and P. Marin, ``The challenge of reducing non-revenue water (NRW) in developing countries,'' \emph{Water Supply and Sanitation Sector Board Discussion Paper Series}, no. 8, The World Bank, 2006.
+\bibitem{Farley2003} M. Farley and S. Trow, \emph{Losses in Water Distribution Networks: A Practitioner's Guide to Assessment, Monitoring and Control}. IWA Publishing, 2003.
+\bibitem{Lambert2000} A. Lambert, ``What do we know about pressure:leakage relationships in distribution systems?,'' in \emph{IWA Conf. System Approach to Leakage Control and Water Distribution Systems Management}, 2000.
+\bibitem{Colombo2009} A. F. Colombo, P. Lee, and B. W. Karney, ``A selective literature review of transient-based leak detection methods,'' \emph{Journal of Hydro-environment Research}, vol. 2, no. 4, pp. 212--227, 2009.
+\bibitem{Puig2017} V. Puig, C. Ocampo-Martinez, R. P\'erez, and G. Cembrano, \emph{Real-time Monitoring and Operational Control of Drinking-Water Systems}. Springer, 2017.
+\bibitem{Pudar1992} R. S. Pudar and J. A. Liggett, ``Leaks in pipe networks,'' \emph{Journal of Hydraulic Engineering}, vol. 118, no. 7, pp. 1031--1046, 1992.
+\bibitem{Perez2011} R. P\'erez, V. Puig, J. Pascual, J. Quevedo, E. Landeros, and A. Peralta, ``Methodology for leakage isolation using pressure sensitivity analysis in water distribution networks,'' \emph{Control Engineering Practice}, vol. 19, no. 10, pp. 1157--1167, 2011.
+\bibitem{Kapelan2005} Z. S. Kapelan, D. A. Savic, and G. A. Walters, ``Multiobjective design of water distribution systems under uncertainty,'' \emph{Water Resources Research}, vol. 41, no. 11, 2005.
+\bibitem{Hu2021} Z. Hu, B. Chen, W. Chen, D. Tan, and D. Shen, ``Review of model-based and data-driven approaches for leak detection and location in water distribution systems,'' \emph{Water Supply}, vol. 21, no. 7, pp. 3282--3306, 2021.
+\bibitem{Mounce2010} S. R. Mounce, J. B. Boxall, and J. Machell, ``Development and verification of an online artificial intelligence system for detection of bursts and other abnormal flows,'' \emph{Journal of Water Resources Planning and Management}, vol. 136, no. 3, pp. 309--318, 2010.
+\bibitem{Steffelbauer2016} D. B. Steffelbauer and D. Fuchs-Hanusch, ``Efficient sensor placement for leak localization considering uncertainties,'' \emph{Water Resources Management}, vol. 30, no. 14, pp. 5517--5533, 2016.
+\bibitem{Blesa2014} J. Blesa, V. Puig, and J. Saludes, ``Robust leak localization in water distribution networks using interval LPV models,'' \emph{Journal of Process Control}, vol. 24, no. 6, pp. 1018--1025, 2014.
+\bibitem{Casillas2013} M. V. Casillas, L. E. Garza-Casta\~n\'on, and V. Puig, ``Extended-horizon analysis of pressure sensitivities for leak detection in water distribution networks,'' \emph{Journal of Hydroinformatics}, vol. 15, no. 4, pp. 1296--1310, 2013.
+\bibitem{Romano2014} M. Romano, Z. Kapelan, and D. A. Savic, ``Automated detection of pipe bursts and other events in water distribution systems,'' \emph{Journal of Water Resources Planning and Management}, vol. 140, no. 4, pp. 457--467, 2014.
+\bibitem{Wu2017} Y. Wu and S. Liu, ``A review of data-driven approaches for burst detection in water distribution systems,'' \emph{Urban Water Journal}, vol. 14, no. 9, pp. 972--983, 2017.
+\bibitem{Mashford2009} J. Mashford, D. De Silva, D. Marney, and S. Burn, ``An approach to leak detection in pipe networks using analysis of monitoring data by support vector machines,'' in \emph{Proc. 3rd Int. Conf. Sensing Technology}, Tainan, Taiwan, 2008, pp. 534--539.
+\bibitem{Quinones2019} M. Qui\~nones-Grueiro, M. Ares Mill\'an, C. Verde, A. Prieto-Moreno, and O. Llanes-Santiago, ``An unsupervised approach to leak detection and location in water distribution networks,'' \emph{Int. Journal of Applied Mathematics and Computer Science}, vol. 29, no. 2, pp. 283--295, 2019.
+\bibitem{Capitao2020} R. Capit\~ao, R. S. Costa, and L. S. Vieira, ``Deep neural networks for real-time leak detection and localization in water distribution systems,'' \emph{Water}, vol. 12, no. 11, p. 3088, 2020.
+\bibitem{Geurts2006} P. Geurts, D. Ernst, and L. Wehenkel, ``Extremely randomized trees,'' \emph{Machine Learning}, vol. 63, no. 1, pp. 3--42, 2006.
+\bibitem{Breiman2001} L. Breiman, ``Random forests,'' \emph{Machine Learning}, vol. 45, no. 1, pp. 5--32, 2001.
+\bibitem{Liu2008} F. T. Liu, K. M. Ting, and Z.-H. Zhou, ``Isolation forest,'' in \emph{Proc. 8th IEEE Int. Conf. Data Mining}, 2008, pp. 413--422.
+\bibitem{Chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. 22nd ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, 2016, pp. 785--794.
+\bibitem{Soldevila2016} A. Soldevila, J. Blesa, S. Tornil-Sin, E. Duviella, R. M. Fernandez-Canti, and V. Puig, ``Leak localization in water distribution networks using a mixed model-based/data-driven approach,'' \emph{Control Engineering Practice}, vol. 55, pp. 162--173, 2016.
+\bibitem{Klise2017} K. A. Klise, R. Murray, and T. Haxton, ``An overview of the Water Network Tool for Resilience (WNTR),'' in \emph{Proc. 1st Int. WDSA/CCWI Joint Conf.}, 2017.
+\bibitem{Rossman2000} L. A. Rossman, ``EPANET 2 users manual,'' U.S. Environmental Protection Agency, National Risk Management Research Laboratory, Tech. Rep., 2000.
+\bibitem{Todini2000} E. Todini, ``Looped water distribution networks design using a resilience index based heuristic approach,'' \emph{Urban Water}, vol. 2, no. 2, pp. 115--122, 2000.
+\bibitem{Eliades2016} D. G. Eliades, M. Kyriakou, S. Vrachimis, and M. M. Polycarpou, ``EPANET-MATLAB Toolkit: An open-source software for interfacing EPANET with MATLAB,'' in \emph{Proc. 14th Computing and Control for the Water Industry Conf.}, Amsterdam, 2016.
+\bibitem{Vrachimis2018} S. G. Vrachimis, D. G. Eliades, and M. M. Polycarpou, ``An iterative approach to sensor fault detection and leakage localization in water distribution networks,'' in \emph{Proc. European Control Conf.}, Limassol, 2018, pp. 991--996.
+\bibitem{Ostfeld2008} A. Ostfeld et al., ``The battle of the water sensor networks (BWSN): A design challenge for engineers and algorithms,'' \emph{Journal of Water Resources Planning and Management}, vol. 134, no. 6, pp. 556--568, 2008.
+\bibitem{Vrachimis2022} S. G. Vrachimis et al., ``Battle of the leakage detection and isolation methods (BattLeDIM): Challenge overview and results,'' \emph{Journal of Water Resources Planning and Management}, vol. 148, no. 8, p. 04022036, 2022.
+\bibitem{Savic2009} D. A. Savic, Z. S. Kapelan, and P. M. R. Jonkergouw, ``Quo vadis water distribution model calibration?,'' \emph{Urban Water Journal}, vol. 6, no. 1, pp. 3--22, 2009.
+\bibitem{Pedregosa2011} F. Pedregosa et al., ``Scikit-learn: Machine learning in Python,'' \emph{Journal of Machine Learning Research}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{Bhaumik2021} R. Bhaumik and B. B. M. S. Kumar, ``Reliability analysis of water distribution networks under pipe failure conditions,'' \emph{Journal of Pipeline Systems Engineering and Practice}, vol. 12, no. 3, p. 04021025, 2021.
+\bibitem{Hagberg2008} A. A. Hagberg, D. A. Schult, and P. J. Swart, ``Exploring network structure, dynamics, and function using NetworkX,'' in \emph{Proc. 7th Python in Science Conf.}, Pasadena, CA, 2008, pp. 11--15.
+\bibitem{DiNardo2018} A. Di Nardo, R. Greco, and G. F. Santonastaso, ``Water distribution system resilience for operational optimization of sectorization and valve operations,'' \emph{Journal of Water Resources Planning and Management}, vol. 144, no. 7, p. 04018029, 2018.
+\end{thebibliography}
+
+\end{document}

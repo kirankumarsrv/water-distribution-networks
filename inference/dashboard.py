@@ -127,6 +127,11 @@ HTML_PAGE = """<!DOCTYPE html>
           <option value="blockage">Blockage</option>
         </select>
         <button id="assign-fault">Assign to selected pipe(s)</button>
+        <div style="display:flex; gap:8px; align-items:center; margin-top:12px;">
+          <label for="random-count" style="margin:0; white-space:nowrap; font-size:12px;">Pipes:</label>
+          <input type="number" id="random-count" value="1" min="1" style="width:60px; padding:8px; border-radius:8px; border:1px solid #cbd5e1; font-size:14px;" />
+          <button id="randomize-fault" style="background:#7c3aed; margin-top:0; flex:1;">Randomize Fault</button>
+        </div>
         <label for="pipe">Select pipe(s) <small style="font-weight:normal;">(Ctrl+click for multiple)</small></label>
         <select id="pipe" multiple size="10" style="min-height: 160px;"></select>
         <div id="assignments" style="margin: 12px 0; font-size: 13px; color: #334155; line-height: 1.4; background: #f8fafc; padding: 12px; border: 1px solid #e2e8f0; border-radius: 8px; max-height: 120px; overflow-y: auto;">
@@ -616,6 +621,35 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     // Metrics UI removed per user request
+
+    // Randomize button handler
+    document.getElementById('randomize-fault').addEventListener('click', () => {
+      if (!network || !network.pipes || network.pipes.length === 0) {
+        setStatus('Network not loaded yet.');
+        return;
+      }
+      // Clear previous assignments
+      pipeFaultMap = {};
+      const faultTypes = ['leak', 'burst', 'blockage'];
+      // Pick pipe count from input (clamped to available pipes)
+      const rawCount = parseInt(document.getElementById('random-count').value, 10) || 1;
+      const count = Math.max(1, Math.min(rawCount, network.pipes.length));
+      const shuffled = [...network.pipes].sort(() => 0.5 - Math.random());
+      const chosen = shuffled.slice(0, count);
+      // Assign independent random fault type per pipe
+      chosen.forEach(pipe => {
+        pipeFaultMap[pipe.id] = faultTypes[Math.floor(Math.random() * faultTypes.length)];
+      });
+      // Update pipe selector to highlight chosen pipes
+      selectedPipe = chosen.map(p => p.id);
+      Array.from(pipeSelect.options).forEach(opt => {
+        opt.selected = selectedPipe.includes(opt.value);
+      });
+      updateAssignmentsPanel();
+      drawNetwork();
+      const summary = selectedPipe.map(p => `${p}:${pipeFaultMap[p]}`).join(', ');
+      setStatus(`Randomized: ${summary}`);
+    });
 
     simulateButton.addEventListener('click', simulate);
     isolateButton.addEventListener('click', computeIsolation);
